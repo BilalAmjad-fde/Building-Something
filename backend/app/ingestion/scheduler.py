@@ -11,6 +11,7 @@ from backend.app.config import get_setting
 from backend.app.db.supabase_client import get_supabase
 from backend.app.ingestion.api_client import AdzunaClient
 from backend.app.ingestion.deduplicator import JobDeduplicator
+from backend.app.ingestion.greenhouse_client import GreenhouseClient
 from backend.app.ingestion.sanitizer import JobSanitizer
 from backend.app.models.job import JobListing
 
@@ -23,15 +24,14 @@ celery_app = Celery("job-fetcher", broker=settings.celery_broker_url)
 
 # Register the periodic job-fetch task and run it at the configured interval.
 celery_app.conf.beat_schedule = {
-    "fetch-adzuna-jobs": {
+    "fetch-jobs": {
         "task": "backend.app.ingestion.scheduler.fetch_and_store_jobs",
         "schedule": timedelta(hours=settings.fetch_interval_hour),
     }
 }
 
 
-def _required_text(job: dict[str, Any], field: str) -> str:
-    # Read the requested field from the raw Adzuna job response.
+def _required_text(job: dict[str, Any], field: str, source: str) -> str:
     value = job.get(field)
 
     # Some fields contain a display_name value instead of a direct string.
@@ -40,27 +40,50 @@ def _required_text(job: dict[str, Any], field: str) -> str:
 
     # Reject missing, empty, or non-string values so invalid jobs are not stored.
     if not isinstance(value, str) or not value.strip():
-        raise ValueError(f"Adzuna job is missing required field: {field}")
+        raise ValueError(f"{source} job is missing required field: {field}")
 
     # Return the validated text to the caller.
     return value
 
 
-def _to_job_listing(job: dict[str, Any]) -> JobListing:
-    # Require an Adzuna job ID because it is used for identity and deduplication.
-    adzuna_id = job.get("id")
-    if adzuna_id is None:
+def _to_adzuna_listing(job: dict[str, Any]) -> JobListing:
+    source_job_id = job.get("id")
+    if source_job_id is None:
         raise ValueError("Adzuna job is missing required field: id")
-
-    # Convert the raw API response into the application's JobListing model.
     return JobListing(
-        job_id=str(adzuna_id),
-        adzuna_id=str(adzuna_id),
-        title=_required_text(job, "title"),
-        company=_required_text(job, "company"),
-        location=_required_text(job, "location"),
+        job_id=str(source_job_id),
+        source="adzuna",
+        source_job_id=str(source_job_id),
+        adzuna_id=str(source_job_id),
+        title=_required_text(job, "title", "Adzuna"),
+        company=_required_text(job, "company", "Adzuna"),
+        location=_required_text(job, "location", "Adzuna"),
         description=job.get("description"),
         redirect_url=job.get("redirect_url"),
+    )
+
+
+def _to_greenhouse_listing(job: dict[str, Any]) -> JobListing:
+    source_job_id = job.get("id")
+    if source_job_id is None:
+        raise ValueError("Greenhouse job is missing required field: id")
+    location = job.get("location")
+    if isinstance(location, dict):
+        location = location.get("name")
+    company = job.get("company") or job.get("_greenhouse_board")
+    if not isinstance(company, str) or not company.strip():
+        raise ValueError("Greenhouse job is missing required field: company")
+    board = job.get("_greenhouse_board", "")
+    unique_source_id = f"{board}:{source_job_id}"
+    return JobListing(
+        job_id=unique_source_id,
+        source="greenhouse",
+        source_job_id=unique_source_id,
+        title=_required_text(job, "title", "Greenhouse"),
+        company=company,
+        location=location.strip() if isinstance(location, str) else "United States",
+        description=job.get("content") or job.get("description"),
+        redirect_url=job.get("absolute_url") or job.get("url"),
     )
 
 
@@ -71,20 +94,24 @@ async def _fetch_and_store_jobs() -> int:
     # Track how many unique, newly added jobs are found.
     added_count = 0
 
-    # Open the Adzuna HTTP client and automatically close it after fetching.
+    # Fetch both sources, then send their records through the same processing path.
     async with AdzunaClient() as adzuna_client:
-        jobs = await adzuna_client.fetch_jobs(settings.adzuna_country_code)
+        adzuna_jobs = await adzuna_client.fetch_jobs(settings.adzuna_country_code)
+    async with GreenhouseClient() as greenhouse_client:
+        greenhouse_jobs = await greenhouse_client.fetch_jobs()
 
-    # Process each job returned by the external API.
-    for raw_job in jobs:
+    source_jobs = [
+        ("Adzuna", raw, _to_adzuna_listing) for raw in adzuna_jobs
+    ] + [("Greenhouse", raw, _to_greenhouse_listing) for raw in greenhouse_jobs]
+    for source, raw_job, to_listing in source_jobs:
         # Sanitize raw job data before validating or storing it.
         cleaned_job = JobSanitizer.sanitize_job(raw_job)
         try:
             # Convert the cleaned response into the application's job model.
-            job = _to_job_listing(cleaned_job)
+            job = to_listing(cleaned_job)
         except (ValueError, ValidationError) as exc:
             # Log malformed jobs and continue processing the remaining results.
-            logger.warning("Skipping invalid Adzuna job: %s", exc)
+            logger.warning("Skipping invalid %s job: %s", source, exc)
             continue
 
         # Store the job only when it is not already present and increase the count.

@@ -18,6 +18,7 @@ class Settings(BaseSettings):
     adzuna_api_key:str
     adzuna_base_url:str="https://api.adzuna.com/v1/api/jobs"
     adzuna_country_code: str = "us"
+    greenhouse_board_tokens: str = ""
 
     fetch_interval_hour: int = Field(default=6, gt=0)
     celery_broker_url: str = "redis://localhost:6379/0"

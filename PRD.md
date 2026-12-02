@@ -3,7 +3,7 @@
 **Status:** Draft for implementation  
 **Product:** Job Match Agent  
 **Primary users:** Job seekers  
-**Job source:** Adzuna API
+**Job sources:** Adzuna API and configured Greenhouse job boards
 
 ## 1. Product summary
 
@@ -20,7 +20,7 @@ Job seekers must repeatedly search multiple listings and manually compare each r
 ### Goals
 
 - Make resume-based job discovery straightforward and repeatable.
-- Keep job listings current through scheduled, fault-tolerant Adzuna polling.
+- Keep job listings current through scheduled, fault-tolerant Adzuna and Greenhouse polling.
 - Rank jobs consistently and explain the factors contributing to each score.
 - Keep API credentials and resume data private and under the user's control.
 
@@ -37,7 +37,7 @@ Job seekers must repeatedly search multiple listings and manually compare each r
 1. A user creates an account and provides search preferences (for example, keywords, location, distance, and remote preference).
 2. The user uploads a PDF resume and reviews or corrects extracted profile details.
 3. The service stores the resume securely and generates a normalized candidate profile.
-4. A scheduled background job fetches eligible listings from Adzuna, handles pagination, and upserts listings by their source identifier.
+4. A scheduled background job fetches eligible listings from Adzuna and configured Greenhouse boards, then upserts listings by their source identifier.
 5. The matching pipeline compares new or changed listings with eligible user profiles and stores scores and explanations.
 6. The user reviews, filters, saves, dismisses, or marks listings as applied.
 7. The service continues polling in the background and surfaces newly matched listings.
@@ -48,7 +48,7 @@ Job seekers must repeatedly search multiple listings and manually compare each r
 
 - Account access and per-user search preferences.
 - PDF resume upload, text extraction, profile review, replacement, and deletion.
-- Adzuna API integration using server-side credentials.
+- Adzuna API integration using server-side credentials and public Greenhouse job board integration using configured board tokens.
 - Configurable scheduled polling with pagination, timeouts, rate-limit handling, retry/backoff, and run status.
 - Job normalization, source-ID deduplication, and listing expiry/update handling.
 - Explainable 0–100 matching with a persisted score and factor-level rationale.
@@ -58,7 +58,7 @@ Job seekers must repeatedly search multiple listings and manually compare each r
 ### Out of scope for MVP
 
 - Automatically applying to jobs or messaging employers.
-- Scraping job sites or using sources other than Adzuna.
+- Scraping job sites or using job sources other than Adzuna and configured Greenhouse job boards.
 - Ranking candidates for employers or making employment decisions.
 - Guaranteed real-time results; polling frequency is subject to Adzuna limits and configured cadence.
 - Non-PDF resume formats unless added with their own extraction and validation support.
@@ -73,10 +73,10 @@ Job seekers must repeatedly search multiple listings and manually compare each r
 - Let users review and edit extracted skills, titles, experience, location, and other matching-relevant fields.
 - Store resume files outside the public web root, restrict access to their owner and authorized services, and support permanent deletion.
 
-### Adzuna ingestion
+### Job source ingestion
 
-- Keep the Adzuna application ID and API key in server-side secret configuration; never return them to clients or write them to logs.
-- Fetch jobs using saved searches and the configured polling interval. Schedule polling in a dedicated worker system rather than relying on an in-process web-server timer.
+- Keep the Adzuna application ID and API key in server-side secret configuration; never return them to clients or write them to logs. Greenhouse board tokens are configuration, not credentials.
+- Fetch Adzuna jobs using saved searches and Greenhouse jobs from configured boards on the configured polling interval. Greenhouse ingestion is restricted to US listings. Schedule polling in a dedicated worker system rather than relying on an in-process web-server timer.
 - Respect API quotas and terms, set connection/read timeouts, paginate results, and retry transient failures with bounded exponential backoff.
 - Persist polling-run status, timestamps, result counts, and sanitized failure details.
 - Upsert listings by source and source job ID; avoid duplicate notifications and reprocess listings when relevant fields change.

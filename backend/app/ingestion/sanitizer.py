@@ -27,6 +27,11 @@ class JobSanitizer:
             sanitized["title"] = BeautifulSoup(title, "html.parser").get_text(
                 " ", strip=True
             )
+        content = sanitized.get("content")
+        if isinstance(content, str):
+            sanitized["content"] = BeautifulSoup(content, "html.parser").get_text(
+                " ", strip=True
+            )
         return sanitized
 
     @classmethod

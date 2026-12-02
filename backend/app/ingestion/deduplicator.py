@@ -4,7 +4,7 @@ from backend.app.models.job import JobListing
 
 
 class JobDeduplicator:
-    """Insert jobs into Supabase only when their content hash is new."""
+    """Insert jobs only when their provider ID or content hash is new."""
 
     def __init__(self, client: Client) -> None:
         self._client = client
@@ -13,6 +13,17 @@ class JobDeduplicator:
         """Return True when the job was inserted, or False when its hash already exists."""
         if not job.content_hash:
             raise ValueError("Job must have a content_hash before it can be stored.")
+
+        query = self._client.table("jobs").select("id")
+        if job.source_job_id:
+            existing = (
+                query.eq("source", job.source)
+                .eq("source_job_id", job.source_job_id)
+                .limit(1)
+                .execute()
+            )
+            if existing.data:
+                return False
 
         existing = (
             self._client.table("jobs")
@@ -25,6 +36,7 @@ class JobDeduplicator:
             return False
 
         self._client.table("jobs").insert(
-            job.model_dump(mode="json", exclude={"job_id"})
+            job.model_dump(mode="json", exclude={"job_id", "adzuna_id"})
+            | ({"adzuna_id": job.source_job_id} if job.source == "adzuna" else {})
         ).execute()
         return True
